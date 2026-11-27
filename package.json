@@ -1,17 +1,32 @@
 {
-  "name": "paradise-crm-tmp",
+  "name": "paradise-crm",
   "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "reset-admin-password": "tsx scripts/reset-admin-password.ts",
+    "seed:destinations": "tsx scripts/seed-destinations.ts",
+    "seed:cabs": "tsx scripts/seed-cabs.ts",
+    "seed:kashmir": "tsx scripts/seed-kashmir.ts",
+    "seed:demo": "npm run seed:destinations && npm run seed:cabs -- \"Jammu and Kashmir\" && npm run seed:kashmir",
+    "demo:clear": "tsx scripts/clear-demo.ts",
+    "db:reset": "tsx scripts/reset-db.ts",
+    "roles:defaults": "tsx scripts/add-default-roles.ts",
+    "demo:photos": "tsx scripts/demo-photos.ts"
   },
   "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "exceljs": "^4.4.0",
+    "jose": "^6.2.17",
+    "mongoose": "^9.12.1",
     "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
@@ -20,7 +35,9 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "mongodb-memory-server": "^11.3.0",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
