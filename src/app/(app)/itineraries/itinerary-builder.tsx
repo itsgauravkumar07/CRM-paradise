@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useMemo, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { saveItinerary, setPdfStyle, setShareLink } from "./actions";
 import { QUOTE_STYLES, QUOTE_STYLE_KEYS, type QuoteStyleKey } from "@/lib/quote-styles";
@@ -51,6 +51,13 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
   const fitVehicle = (x: ItineraryPayload) => fitVehicleTo(x, options.vehicles);
   // New quotes, and drafts saved without a cab (e.g. created by the new-itinerary steps), get a cab that seats everyone.
   const [p, setP] = useState<ItineraryPayload>(() => (readOnly || (saved && initial.vehicleId) ? initial : fitVehicle(initial)));
+  // What was last saved (as JSON): anything different = unsaved changes (leave warning, PDF locked).
+  const [savedJson, setSavedJson] = useState(() => JSON.stringify(p));
+  const pJson = useMemo(() => JSON.stringify(p), [p]);
+  const dirty = !readOnly && (!saved || pJson !== savedJson);
+  /** In-app page the salesperson tried to open while there were unsaved changes (shows the leave popup). */
+  const [leaveTo, setLeaveTo] = useState<string | null>(null);
+  const [leaveError, setLeaveError] = useState("");
   const [msg, setMsg] = useState<{ tone: "error" | "success"; text: string } | null>(null);
   const [pending, start] = useTransition();
   const [picking, setPicking] = useState(false);
@@ -220,9 +227,55 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
       if (r.error) return setMsg({ tone: "error", text: r.error });
       if (!saved && r.id) return router.push(`/itineraries/${r.id}?created=1`);
       if (r.payload) setP(r.payload); // typed cities / hotels / vehicles were added to master data: use their ids
+      setSavedJson(JSON.stringify(r.payload ?? p));
       setMsg({ tone: "success", text: status === "quoted" ? "Quote saved. You can send it to the client below." : "Draft saved." });
       router.refresh();
     });
+
+  // Leaving with unsaved changes: links inside the app open the popup below; closing / reloading the browser tab gets
+  // the browser's own "Leave site?" question (browsers don't allow a custom popup there).
+  useEffect(() => {
+    if (!dirty) return;
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
+      const url = new URL(a.href, window.location.href);
+      if (url.origin !== window.location.origin) return; // other sites: the browser question covers it
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
+      e.preventDefault();
+      e.stopPropagation(); // keeps Next's <Link> from navigating
+      setLeaveError("");
+      setLeaveTo(url.pathname + url.search + url.hash);
+    };
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    document.addEventListener("click", onClick, true);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      document.removeEventListener("click", onClick, true);
+      window.removeEventListener("beforeunload", onUnload);
+    };
+  }, [dirty]);
+  // A sent quote stays a quote when saved on the way out (saving it as a draft would switch its share link off).
+  const leaveStatus: "draft" | "quoted" = saved && saved.status === "quoted" ? "quoted" : "draft";
+  const saveAndLeave = () =>
+    start(async () => {
+      if (!leaveTo) return;
+      setLeaveError("");
+      const r = await saveItinerary(destinationId, saved?.id ?? null, p, leaveStatus);
+      if (r.error) return setLeaveError(r.error);
+      setSavedJson(pJson);
+      router.push(leaveTo);
+    });
+  const leaveWithoutSaving = () => {
+    if (!leaveTo) return;
+    setSavedJson(pJson);
+    router.push(leaveTo);
+  };
+
   const toggleShare = (enabled: boolean) =>
     start(async () => {
       if (!saved) return;
@@ -254,6 +307,17 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
     { label: nightsWithoutHotel ? `${plural(nightsWithoutHotel, "night")} without a hotel` : "Hotels", ok: !nightsWithoutHotel },
     { label: price.total > 0 ? "Price" : "No price yet", ok: price.total > 0 },
   ];
+  // The PDF / share link open only for a complete quote that is saved as it is now (the PDF shows the saved quote).
+  const missing = checks.filter((c) => !c.ok).map((c) => c.label);
+  const pdfBlocked = !saved
+    ? ""
+    : missing.length
+      ? `Not ready for the client yet: ${missing.join(", ")}.`
+      : dirty
+        ? "You have unsaved changes. Press Save quote first."
+        : saved.status === "draft"
+          ? "This is still a draft. Press Save quote to open the PDF."
+          : "";
 
 
   return (
@@ -641,19 +705,29 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
             ) : (
               <span className="text-xs text-muted">Style: {QUOTE_STYLES[pdfStyle].label}</span>
             )}
-            <a href={`/print/itinerary/${saved.id}?style=${pdfStyle}`} target="_blank" rel="noopener" className={buttonClass("ghost")} title="See this quote in every PDF style and pick one">
-              Preview styles
-            </a>
-            <a href={`/print/itinerary/${saved.id}`} target="_blank" rel="noopener" className={buttonClass("secondary")}>Open PDF</a>
-            {canShare && SHAREABLE.includes(saved.status) && (
+            {pdfBlocked ? (
+              <>
+                <Button type="button" variant="ghost" disabled title={pdfBlocked}>Preview styles</Button>
+                <Button type="button" variant="secondary" disabled title={pdfBlocked}>Open PDF</Button>
+              </>
+            ) : (
+              <>
+                <a href={`/print/itinerary/${saved.id}?style=${pdfStyle}`} target="_blank" rel="noopener" className={buttonClass("ghost")} title="See this quote in every PDF style and pick one">
+                  Preview styles
+                </a>
+                <a href={`/print/itinerary/${saved.id}`} target="_blank" rel="noopener" className={buttonClass("secondary")}>Open PDF</a>
+              </>
+            )}
+            {canShare && SHAREABLE.includes(saved.status) && (share.enabled || !pdfBlocked) && (
               share.enabled ? (
                 <Button type="button" variant="danger" onClick={() => toggleShare(false)} disabled={pending}>Turn off share link</Button>
               ) : (
                 <Button type="button" onClick={() => toggleShare(true)} disabled={pending}>Create share link</Button>
               )
             )}
-            {canShare && !SHAREABLE.includes(saved.status) && <span className="text-xs text-muted">{saved.status === "lost" ? "Lost quotes can't be shared." : "Save the quote (not as draft) to create a share link."}</span>}
+            {canShare && saved.status === "lost" && <span className="text-xs text-muted">Lost quotes can&apos;t be shared.</span>}
           </div>
+          {pdfBlocked && <p className="mt-3 text-sm font-medium text-amber-700">⚠ {pdfBlocked}</p>}
           {share.enabled && SHAREABLE.includes(saved.status) && shareUrl && (
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Input readOnly value={shareUrl} className="min-w-72 flex-1" onFocus={(e) => e.target.select()} aria-label="Share link" />
@@ -672,6 +746,13 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
           canUse={!locked}
           onClose={closePreview}
           onUse={(tierKey) => { const id = viewing; setViewing(null); applyPackage(id, tierKey); }}
+        />
+      )}
+
+      {leaveTo && (
+        <LeavePopup
+          status={leaveStatus} error={leaveError} pending={pending}
+          onSave={saveAndLeave} onLeave={leaveWithoutSaving} onStay={() => setLeaveTo(null)}
         />
       )}
 
@@ -702,6 +783,37 @@ export function ItineraryBuilder({ destinationId, options, initial, saved, readO
               </Button>
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** "You have unsaved changes" popup shown when leaving the itinerary for another page of the app. */
+function LeavePopup({ status, error, pending, onSave, onLeave, onStay }: {
+  status: "draft" | "quoted"; error: string; pending: boolean; onSave: () => void; onLeave: () => void; onStay: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !pending) onStay(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onStay, pending]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !pending && onStay()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="leave-title" className="w-full max-w-md rounded-lg bg-surface p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <h2 id="leave-title" className="text-lg font-semibold">Save this itinerary before leaving?</h2>
+        <p className="mt-1 text-muted">
+          You have changes that are not saved yet. {status === "quoted"
+            ? "Save them to the quote (the client's link and PDF will show them), or leave without saving."
+            : "Save them as a draft so you can continue later, or leave without saving."}
+        </p>
+        {error && <div className="mt-3"><Alert>{error}</Alert></div>}
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onStay} disabled={pending}>Stay here</Button>
+          <Button type="button" variant="danger" onClick={onLeave} disabled={pending}>Leave without saving</Button>
+          <Button type="button" onClick={onSave} disabled={pending} autoFocus>
+            {pending ? "Saving…" : status === "quoted" ? "Save quote and leave" : "Save as draft and leave"}
+          </Button>
         </div>
       </div>
     </div>

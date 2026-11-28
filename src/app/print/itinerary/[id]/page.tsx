@@ -12,7 +12,8 @@ import { Itinerary } from "@/models/Itinerary";
 import { ItineraryVersion } from "@/models/ItineraryVersion";
 import { QuoteDocument } from "@/components/quote-document";
 import { PrintButton } from "@/components/print-button";
-import { buttonClass } from "@/components/ui";
+import { buttonClass, cx } from "@/components/ui";
+import { savedTotal } from "@/lib/pricing-types";
 import { StyleBar } from "./style-bar";
 
 export const metadata = { title: "Quote PDF", robots: { index: false, follow: false } };
@@ -32,9 +33,28 @@ export default async function PrintItineraryPage({ params, searchParams }: PageP
   const savedStyle = resolveQuoteStyle(it.pdfStyle, company.pdfStyle);
   const preview = isQuoteStyle(style) ? style : null;
 
-  let note = it.status === "draft" ? "Draft: check the price before sending. " : "";
+  let note = "";
   let q;
   const version = typeof v === "string" ? v : "";
+  // The current quote prints only when it is complete and saved as a quote (versions are always sent quotes).
+  if (!version) {
+    const noHotel = it.days.filter((d) => d.overnightCityId && !(d.stay?.hotelId || d.stay?.hotelName?.trim())).length;
+    const missing = [
+      it.status === "draft" && "it is still a draft (press Save quote)",
+      !it.client?.name?.trim() && "the client name is missing",
+      !it.days.length && "it has no days",
+      noHotel > 0 && `${noHotel} night${noHotel === 1 ? " has" : "s have"} no hotel`,
+      !(savedTotal(it.pricing) > 0) && "there is no price",
+    ].filter((x): x is string => !!x);
+    if (missing.length)
+      return (
+        <div className="mx-auto max-w-lg px-4 py-16 text-center">
+          <h1 className="text-xl font-semibold">The PDF for {it.number} isn&apos;t ready yet</h1>
+          <p className="mt-2 text-muted">Finish the itinerary first: {missing.join(", ")}.</p>
+          <Link href={`/itineraries/${id}`} className={cx(buttonClass("primary"), "mt-6")}>← Back to {it.number}</Link>
+        </div>
+      );
+  }
   if (version) {
     const n = Number(version);
     const ver = Number.isInteger(n) ? await ItineraryVersion.findOne({ itineraryId: id, n }).lean() : null;

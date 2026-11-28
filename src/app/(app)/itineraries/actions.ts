@@ -402,6 +402,36 @@ export async function setShareLink(id: string, enabled: boolean): Promise<{ ok?:
 
 type Simple = { ok?: boolean; error?: string; id?: string; message?: string };
 
+const newDestSchema = z.object({
+  name: z.string().trim().min(2, "Enter the destination name (2 letters or more).").max(80, "That destination name is too long.")
+    .transform((s) => s.replace(/\s+/g, " ")),
+  type: z.enum(["domestic", "international"]),
+  country: z.string().trim().max(80).default(""),
+}).refine((d) => d.type === "domestic" || d.country.length >= 2, { error: "Enter the country of this destination.", path: ["country"] });
+
+/**
+ * A destination typed in the new-itinerary wizard (salespeople may start before master data exists): reuses one with
+ * the same name (any case; reactivated) or creates it, like typed cities / hotels. Needs only itineraries:create.
+ */
+export async function addDestinationForQuote(input: { name: string; type: string; country: string }): Promise<Simple & { name?: string }> {
+  try {
+    const me = await assertPermission("itineraries", "create");
+    const parsed = newDestSchema.safeParse(input);
+    if (!parsed.success) return { error: firstIssue(parsed.error) };
+    const d = parsed.data;
+    await dbConnect();
+    const country = d.type === "domestic" ? "India" : d.country;
+    const { rec, created } = await findOrCreate<{ _id: unknown; name: string; active?: boolean | null }>(
+      Destination as unknown as mongoose.Model<never>, {}, d.name, { type: d.type, country, currency: "INR" },
+    );
+    if (created)
+      await logActivity(me, "masterData", "create", `Added destination ${rec.name} (typed into a new itinerary)`, { entityId: String(rec._id), after: { name: rec.name, type: d.type, country } });
+    return { ok: true, id: String(rec._id), name: rec.name };
+  } catch (e) {
+    return actionError(e, "A destination with this name already exists.") ?? {};
+  }
+}
+
 /** Loads an itinerary the user may edit (own, or any with "edit others"). */
 async function editable(me: CurrentUser, id: string) {
   const it = isId(id) ? await Itinerary.findById(id).select("createdBy number status client version").lean() : null;

@@ -6,9 +6,9 @@ import { parseDay } from "@/lib/master";
 import { MAX_DAYS, packageDuration, packageIssues, type DayPlanOpt } from "@/lib/package-shape";
 import { MAX_ADULTS_PER_ROOM, MAX_CHILDREN_PER_ROOM, MAX_ROOMS, NO_MARGIN, type Room } from "@/lib/pricing-types";
 import {
-  customDay, fitVehicleTo, packageDays, packageNights, tripDayLabel, type BuilderOptions, type ItineraryPayload,
+  customDay, fitVehicleTo, newCityId, packageDays, packageNights, tripDayLabel, type BuilderOptions, type ItineraryPayload,
 } from "@/lib/itinerary-shape";
-import { saveItinerary } from "../actions";
+import { addDestinationForQuote, saveItinerary } from "../actions";
 import { RoomsPicker } from "../rooms-picker";
 import { PackagePreview } from "../package-preview";
 
@@ -160,10 +160,11 @@ function Wizard({ destinations, destId, options, today }: {
     const days = packageDays(pk, tierKey, new Map(options.dayPlans.map((d) => [d.id, d])));
     createDraft({ ...base(), title: pk.name, packageId: pk.id, tierKey: tierKey || pk.tiers[0]?.key || "", days, overview: pk.description, inclusions: pk.inclusions, exclusions: pk.exclusions });
   };
-  const startCustom = () => {
+  /** `firstCity` = a city typed on the card when the destination has no cities yet (saved to master data with the draft). */
+  const startCustom = (firstCity = "") => {
     if (!options) return;
-    const city = options.cities[0]?.id ?? "";
-    if (!city) return setError(`${destName} has no cities yet. Add one under Master data → Destinations → ${destName}, then start the custom trip.`);
+    const city = options.cities[0]?.id ?? (firstCity.trim().length >= 2 ? newCityId(firstCity) : "");
+    if (!city) return setError("Type the city where the trip starts (2 letters or more).");
     const n = nights + 1;
     // Every day has a night except the last one (departure day); a day trip is one day without a night.
     // Titles are placeholders so the draft can be saved; the salesperson renames each day.
@@ -222,10 +223,10 @@ function Wizard({ destinations, destId, options, today }: {
         <Card className="p-6">
           <h2 className="font-semibold">Where is {client.name.trim() || "the client"} going?</h2>
           <p className="mb-5 mt-0.5 text-muted">{nightsText(nights)} from {tripDayLabel(startDate)}. Click a destination to save and continue.</p>
-          {destinations.length === 0 ? (
-            <p className="text-muted">No active destinations yet. Add one under Master data → Destinations.</p>
-          ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {destinations.length === 0 && (
+            <p className="mb-3 text-muted">No destinations are saved yet. Type the client&apos;s destination below to start a custom trip.</p>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {destinations.map((d) => (
                 <button
                   key={d.id} type="button" onClick={() => pickDestination(d.id)}
@@ -237,8 +238,8 @@ function Wizard({ destinations, destId, options, today }: {
                   </span>
                 </button>
               ))}
-            </div>
-          )}
+              <NewDestinationCard open={destinations.length === 0} onAdded={pickDestination} />
+          </div>
           <div className="mt-6 flex border-t border-border pt-4">
             <Button type="button" variant="ghost" onClick={() => go(1)}>← Back</Button>
           </div>
@@ -280,6 +281,63 @@ function Wizard({ destinations, destId, options, today }: {
   );
 }
 
+/**
+ * Step 2: a destination that isn't saved yet. Saving adds it to master data (or reuses one with the same name), then
+ * continues to step 3 with it, where a custom trip can start (its first city is typed there).
+ */
+function NewDestinationCard({ open: startOpen, onAdded }: { open: boolean; onAdded: (id: string) => void }) {
+  const [open, setOpen] = useState(startOpen);
+  const [name, setName] = useState("");
+  const [type, setType] = useState<"domestic" | "international">("domestic");
+  const [country, setCountry] = useState("");
+  const [error, setError] = useState("");
+  const [saving, start] = useTransition();
+
+  if (!open)
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="rounded-md border border-dashed border-brand/60 p-4 text-left text-brand transition hover:bg-brand-soft/40">
+        <span className="block font-medium">+ Other destination</span>
+        <span className="text-xs text-muted">Not in the list? Type it in.</span>
+      </button>
+    );
+
+  const ok = name.trim().length >= 2 && (type === "domestic" || country.trim().length >= 2);
+  const save = () =>
+    start(async () => {
+      setError("");
+      const r = await addDestinationForQuote({ name, type, country });
+      if (r.error || !r.id) return setError(r.error ?? "The destination could not be added. Please try again.");
+      onAdded(r.id);
+    });
+
+  return (
+    <div className="space-y-3 rounded-md border border-brand p-4 sm:col-span-2 lg:col-span-3">
+      <p className="font-medium">New destination</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Destination" required>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="e.g. Kerala, Dubai" autoFocus={!startOpen}
+            onKeyDown={(e) => { if (e.key === "Enter" && ok && !saving) { e.preventDefault(); save(); } }} />
+        </Field>
+        <Field label="Where">
+          <Select value={type} onChange={(e) => setType(e.target.value as typeof type)}>
+            <option value="domestic">India</option>
+            <option value="international">International</option>
+          </Select>
+        </Field>
+        {type === "international" && (
+          <Field label="Country" required><Input value={country} onChange={(e) => setCountry(e.target.value)} maxLength={80} placeholder="e.g. UAE" /></Field>
+        )}
+      </div>
+      {error && <Alert>{error}</Alert>}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" onClick={save} disabled={!ok || saving}>{saving ? "Saving…" : "Save and next →"}</Button>
+        {!startOpen && <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={saving}>Cancel</Button>}
+        <span className="text-xs text-muted">It is added to Master data → Destinations so the whole team can use it.</span>
+      </div>
+    </div>
+  );
+}
+
 /** Step dots: 1 Client & trip · 2 Destination · 3 Package. Done steps can be clicked to go back. */
 function Steps({ step, onGo, can }: { step: Step; onGo: (s: Step) => void; can: Record<2 | 3, boolean> }) {
   const items: [Step, string][] = [[1, "Client & trip"], [2, "Destination"], [3, "Package or custom"]];
@@ -308,8 +366,10 @@ function Steps({ step, onGo, can }: { step: Step; onGo: (s: Step) => void; can: 
 /** Step 3: packages with the same nights, close ones (±2 nights), all others on request, and the custom trip card. */
 function PackageChoice({ options, nights, showAll, onShowAll, onView, onUse, onCustom }: {
   options: BuilderOptions; nights: number; showAll: boolean; onShowAll: () => void;
-  onView: (id: string) => void; onUse: (id: string, tierKey: string) => void; onCustom: () => void;
+  onView: (id: string) => void; onUse: (id: string, tierKey: string) => void; onCustom: (firstCity: string) => void;
 }) {
+  const [firstCity, setFirstCity] = useState("");
+  const needCity = options.cities.length === 0;
   const rows = useMemo(() => {
     const plans = new Map(options.dayPlans.map((d) => [d.id, d]));
     const planOpts = new Map<string, DayPlanOpt>(options.dayPlans.map((d) => [d.id, { ...d, activities: d.activityIds.length }]));
@@ -350,7 +410,18 @@ function PackageChoice({ options, nights, showAll, onShowAll, onView, onUse, onC
       <p className="mt-1 text-sm text-muted">
         Start with {nights + 1} blank day{nights ? "s" : ""} ({nightsText(nights)}) and build it yourself: saved hotels and activities, or type in your own.
       </p>
-      <div className="mt-auto pt-4"><Button type="button" onClick={onCustom}>Start custom trip</Button></div>
+      {needCity && (
+        <div className="mt-3">
+          <Field label="Trip starts in (city)" required>
+            <Input value={firstCity} onChange={(e) => setFirstCity(e.target.value)} maxLength={80} placeholder="e.g. Srinagar"
+              onKeyDown={(e) => { if (e.key === "Enter" && firstCity.trim().length >= 2) { e.preventDefault(); onCustom(firstCity); } }} />
+          </Field>
+          <p className="mt-1 text-xs text-muted">No cities are saved for this destination yet. You can change or add cities for each day later.</p>
+        </div>
+      )}
+      <div className="mt-auto pt-4">
+        <Button type="button" onClick={() => onCustom(firstCity)} disabled={needCity && firstCity.trim().length < 2}>Start custom trip</Button>
+      </div>
     </div>
   );
 

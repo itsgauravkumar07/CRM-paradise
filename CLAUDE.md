@@ -410,6 +410,24 @@ deactivation bumps `sessionVersion`; cookie is `Secure` in production (must depl
 
 Add one line per feature: date — what was built — notable decisions.
 
+- 2026-11-27 — **Leave warning + PDF only when complete** (user). Builder keeps `savedJson` (JSON of the payload as last
+  saved; set after every save) → `dirty`. While dirty: a document click listener (capture phase, so Next `<Link>` doesn't
+  run) catches same-origin links to another page and shows `LeavePopup`: "Save as draft and leave" (a QUOTED quote is
+  saved as quoted instead, "Save quote and leave", so its share link stays on) / "Leave without saving" / "Stay here"
+  (Esc); `beforeunload` gives the browser's own prompt on reload / closing the tab. Not covered: the browser Back button
+  and sign-out. PDF: "Open PDF" / "Preview styles" / "Create share link" are disabled with an amber reason until the
+  checklist is complete (client, dates, days, hotel every night, price), nothing is unsaved and the status isn't draft.
+  The print page refuses the same (draft, no client, no days, night without hotel, no price) with a "not ready" page;
+  `?v=N` versions still print. Verified: tsc, eslint, build. Not browser-tested.
+
+- 2026-11-27 — **Custom trips without master data** (user: on the empty DB a salesperson had no way forward after the
+  client step). Wizard step 2 always has a "+ Other destination" card (opened by itself when none exist): name, India /
+  International (+ country) → `addDestinationForQuote` (itineraries/actions.ts; needs only itineraries:create, reuses a
+  same-name destination any case + reactivates, else creates it with currency INR, country India for domestic; logged as
+  masterData/create) → step 3 with it. Step 3's Custom trip card asks "Trip starts in (city)" when the destination has no
+  cities; the days get `newCityId(name)`, which saveItinerary turns into a real city. Verified: 9 checks on an empty
+  in-memory DB (add / reuse / reactivate / country rule / viewer refused / custom draft with typed city), tsc, eslint, build.
+
 - 2026-11-27 — **Live DB emptied for deploy / team trial** (user: remove all demo + other data and all accounts). Added
   `npm run db:reset` (scripts/reset-db.ts: preview by default; `--yes` deletes every document in every collection, indexes
   kept; `--keep-company` keeps Settings "company"). Ran with `--yes --keep-company` on `paradise_crm`: 309 records deleted
